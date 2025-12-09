@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Smart Helmet – BLE Simulation</title>
+
+<style>
+    body {
+        background: #111;
+        font-family: Arial, sans-serif;
+        color: white;
+        text-align: center;
+        padding-top: 20px;
+    }
+    .zone {
+        width: 120px;
+        height: 120px;
+        border-radius: 20px;
+        background: #333;
+        margin: 15px auto;
+        font-size: 36px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        transition: 0.3s;
+    }
+    .active-safe { background: #4CAF50 !important; }
+    .active-alert { background: #E53935 !important; }
+
+    #connectBtn {
+        padding: 12px 25px;
+        background: #2196F3;
+        color: white;
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        font-size: 20px;
+    }
+</style>
+</head>
+
+<body>
+
+<h1>Smart Helmet – BLE Simulation</h1>
+<button id="connectBtn">Connect to Helmet (BLE)</button>
+
+<div style="margin-top:20px;">
+    <p>Temp: <span id="temp_val">--</span> °C</p>
+    <p>Hum: <span id="hum_val">--</span> %</p>
+    <p>Gas: <span id="gas_val">--</span></p>
+    <p>Alert: <span id="alert_val">--</span></p>
+    <p>RSSI: <span id="rssi_val">--</span></p>
+    <p>Zone: <span id="zone_val">--</span></p>
+</div>
+
+<div>
+    <div id="zoneA" class="zone">A</div>
+    <div id="zoneB" class="zone">B</div>
+    <div id="zoneC" class="zone">C</div>
+</div>
+
+<script>
+
+//////////////////////////////
+//  BLE UUIDs (ثابتة صح)
+//////////////////////////////
+const UART_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const UART_CHAR_UUID    = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+let device = null;
+let characteristic = null;
+
+let lastZone = "B";
+let smoothedRSSI = null;
+
+
+//////////////////////////////
+//  عناصر الألوان
+//////////////////////////////
+const zoneElems = {
+    A: document.getElementById("zoneA"),
+    B: document.getElementById("zoneB"),
+    C: document.getElementById("zoneC")
+};
+
+
+//////////////////////////////
+//  تلوين الزونات
+//////////////////////////////
+function highlightZones(zone, alert)
+{
+    for (const key of ["A","B","C"])
+        zoneElems[key].className = "zone";
+
+    if (!zoneElems[zone]) return;
+
+    if (alert == 1)
+        zoneElems[zone].classList.add("active-alert");
+    else
+        zoneElems[zone].classList.add("active-safe");
+}
+
+
+//////////////////////////////
+//  حساب Zone من RSSI مع تنعيم
+//////////////////////////////
+function zoneFromRSSI(rssi) {
+
+    if (rssi === null) return lastZone;
+
+    const r = Math.abs(rssi);
+
+    // ❗رنجات ثابتة ومنتظمة
+    if (r <= 58)      lastZone = "A";
+    else if (r <= 69) lastZone = "B";
+    else              lastZone = "C";
+
+    return lastZone;
+}
+
+
+//////////////////////////////
+//  استقبال البيانات
+//////////////////////////////
+function onValueChanged(event) {
+
+    let text = new TextDecoder().decode(event.target.value);
+    let parts = text.split(",");
+
+    let temp=null, hum=null, gas=null, alert=0;
+
+    parts.forEach(p=>{
+        let [k,v] = p.split(":");
+        if(k=="TEMP") temp=parseFloat(v);
+        if(k=="HUM") hum=parseFloat(v);
+        if(k=="GAS") gas=parseInt(v);
+        if(k=="ALERT") alert=parseInt(v);
+    });
+
+    if(temp!=null) document.getElementById("temp_val").textContent=temp;
+    if(hum!=null)  document.getElementById("hum_val").textContent=hum;
+    if(gas!=null)  document.getElementById("gas_val").textContent=gas;
+
+    document.getElementById("alert_val").textContent = alert;
+
+
+    /////////////////////////////////
+    //  قراءة و تنعيم RSSI
+    /////////////////////////////////
+    device.watchAdvertisements();
+    device.addEventListener("advertisementreceived", e=>{
+        if (e.rssi !== undefined) {
+            smoothedRSSI = smoothedRSSI === null
+                ? e.rssi
+                : (smoothedRSSI * 0.7 + e.rssi * 0.3);
+
+            document.getElementById("rssi_val").textContent =
+                Math.round(smoothedRSSI);
+        }
+    });
+
+
+    /////////////////////////////////
+    //  تحديد الزون النهائي
+    /////////////////////////////////
+    let zone = zoneFromRSSI(smoothedRSSI);
+    document.getElementById("zone_val").textContent = zone;
+
+    // تلوين
+    highlightZones(zone, alert);
+}
+
+
+//////////////////////////////
+//  الاتصال بالبلوتوث
+//////////////////////////////
+async function connectBLE() {
+
+    try {
+        device = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [UART_SERVICE_UUID] }],
+            optionalServices: [UART_SERVICE_UUID]
+        });
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(UART_SERVICE_UUID);
+        characteristic = await service.getCharacteristic(UART_CHAR_UUID);
+
+        characteristic.startNotifications();
+        characteristic.addEventListener("characteristicvaluechanged", onValueChanged);
+
+        alert("Connected!");
+
+    } catch (e) {
+        alert("Connection failed: " + e);
+    }
+}
+
+document.getElementById("connectBtn").addEventListener("click", connectBLE);
+
+</script>
+
+</body>
+</html>
